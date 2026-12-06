@@ -17,10 +17,9 @@ output:
 ```{r setup, include=FALSE}
 # This source document is intended to be knitted from the project root.
 # The full analysis is in scripts/run_analysis.R; this report reads its saved
-# results so that knitting is fast and does not silently rerun clustering.
+# tables so that knitting is fast and does not silently rerun clustering.
 options(width = 100)
 source("config.R")
-results <- readRDS(file.path(config$out_dir, "objects/results.rds"))
 read_table <- function(name) {
   read.csv(file.path(config$out_dir, "tables", paste0(name, ".csv")))
 }
@@ -37,6 +36,12 @@ fmt <- function(x, digits = 3) formatC(x, digits = digits, format = "f")
 stable_edges <- sum(edges$stable_boundary)
 interior_edges <- sum(edges$stable_interior)
 profile_counts <- table(profiles$model_preference)
+baseline_run <- runs$run[runs$pcs == config$baseline_pcs &
+  runs$resolution == config$baseline_resolution &
+  runs$seed == config$clustering_seeds[1]][1]
+nonbaseline_runs <- runs[runs$run != baseline_run, ]
+ari_range <- range(nonbaseline_runs$ari_to_baseline, na.rm = TRUE)
+jaccard_range <- range(nonbaseline_runs$boundary_jaccard_to_baseline, na.rm = TRUE)
 ```
 
 # Abstract
@@ -47,36 +52,27 @@ I kept `r sum(qc$keep)` spots and found `r stable_edges` edges that were consist
 
 Before I accounted for spot quality, expression changes at stable boundaries were `r fmt(effect$ratio)` times higher than at stable interiors. After matching edges with similar depth and mitochondrial percentage, the ratio was `r fmt(matched$ratio)`. The difference got smaller, so spot quality may explain part of the original result.
 
-# Research question and motivation
+# Introduction
 
-For my project, I want to investigate whether the boundaries between different brain regions are as distinct at the molecular level as they appear anatomically. Two neighboring regions might look similar under a microscope but have very different gene expression, or regions we think of as separate might gradually transition into one another. This matters to me because the way we divide biological structures into regions may not always match what is happening at the molecular level.
+For my project, I want to investigate whether the boundaries between different brain regions are as distinct at the molecular level as they appear anatomically. Two neighboring regions might look similar under a microscope but have very different gene expression, or regions we think of as separate might gradually transition into one another. This matters because the way we divide biological structures into regions may not always match what is happening at the molecular level.
 
-I use the 10x mouse brain spatial transcriptomics data and Seurat to find gene expression patterns and map them to their positions in the tissue. I also connect neighboring spots in a graph so I can measure how expression changes across different areas. For this draft, I compared clustering results across settings, then checked whether the boundaries that kept showing up looked sharp or gradual. The question I am working on is: which boundaries stay in similar places when I change the settings, and what does expression do across them?
+I use the 10x mouse brain spatial transcriptomics data and Seurat to find gene expression patterns and map them to their positions in the tissue. I also connect neighboring spots in a graph so I can measure how expression changes across different areas. My main question is: which boundaries stay in similar places when I change the clustering settings, and does gene expression change sharply or gradually across them? I compare the resulting edges with the tissue image, but I do not have atlas labels or expert annotations to test whether they match named brain regions.
 
-# Dataset and scope
+## Dataset and scope
 
 The dataset is [10x Genomics Mouse Brain Serial Section 1 (Sagittal-Anterior)](https://www.10xgenomics.com/datasets/mouse-brain-serial-section-1-sagittal-anterior-1-standard-1-1-0). It is one sagittal-anterior section from an adult male C57BL/6 mouse, analyzed with Space Ranger 1.1.0. The download includes gene counts, spot coordinates, a tissue image, and scale factors. The source dataset is licensed CC BY 4.0.
 
 The data are spots, not single cells, and each spot can contain several cells. The cluster numbers are labels from the expression analysis, not confirmed names for brain regions. Since this is one section from one mouse, I also cannot make a population-level claim from it.
 
-# Analysis workflow in R
+# Methods: Analysis workflow in R
 
-The full workflow is in `scripts/run_analysis.R`. These are the commands I used to set up and run the project:
-
-```{r reproduce, eval=FALSE}
-Rscript scripts/setup.R
-Rscript scripts/download_data.R
-Rscript scripts/check.R
-Rscript scripts/run_analysis.R
-```
-
-I used Seurat for normalization, variable-feature selection, PCA, nearest neighbors, and Louvain clustering. The functions in `R/boundaries.R` build the Visium spot graph, calculate how often an edge is a boundary, compare expression on neighboring spots, and fit the simple step and gradient models.
+The full workflow is in `scripts/run_analysis.R`. I used Seurat for normalization, variable-feature selection, PCA, nearest neighbors, and Louvain clustering. The functions in `R/boundaries.R` build the Visium spot graph, calculate how often an edge is a boundary, compare expression on neighboring spots, and fit the simple step and gradient models.
 
 The main choices I made were:
 
 * Retain tissue spots with at least 200 detected genes, 1,000 UMIs, and at most 30% mitochondrial counts.
 * Exclude mitochondrial and ribosomal genes from discovery and validation features while retaining their counts for QC.
-* Split the eligible genes before feature selection. I used one set to make the clusters and another set to check the result. This is not completely independent because normalization still uses total counts.
+* Split the eligible genes before feature selection. **Discovery genes** are the genes used to choose variable features and make the clusters. **Validation genes** are a separate set used to check expression changes after clustering. This is not a fully independent check because normalization still uses total counts across genes.
 * Compare 15, 25, and 35 PCs; resolutions 0.3, 0.6, and 0.9; and seeds 925 and 2026, for 18 runs.
 * Connect immediate neighbors on the original Visium hexagonal lattice. Missing or QC-removed spots are not bridged with artificial nearest-neighbor edges.
 * Define stable boundary edges as separated in at least 80% of runs and stable interior edges as separated in at most 20% of runs.
@@ -84,29 +80,45 @@ The main choices I made were:
 
 I followed the general Seurat spatial workflow from the [Seurat spatial analysis documentation](https://satijalab.org/seurat/articles/spatial_vignette.html). Everything in this project is implemented in R.
 
-# Quality control
+## Reproducibility
+
+The analysis code is in `scripts/run_analysis.R`, with graph and boundary functions in `R/boundaries.R`. From the project root, I run the setup and analysis scripts first, then knit this report:
+
+```{r final-reproduce, eval=FALSE}
+Rscript scripts/setup.R
+Rscript scripts/download_data.R
+Rscript scripts/check.R
+Rscript scripts/run_analysis.R
+rmarkdown::render("term_project.Rmd")
+```
+
+The report reads the saved tables and figures from `outputs/` so knitting does not rerun all 18 clustering runs.
+
+# Results
+
+## Quality control
 
 Of `r nrow(qc)` tissue spots, `r sum(qc$keep)` were retained and `r sum(!qc$keep)` were removed. The retained graph contains `r nrow(edges)` spatial edges.
 
 ![Quality-control distributions](outputs/figures/01_qc.png)
 
-I kept the filters fairly permissive because low counts can reflect the tissue as well as poor quality. The individual keep/remove decisions are in `outputs/tables/spot_qc.csv`.
-
-# Results
+The red tick marks show the spots removed by the filters. They appear across the distributions because a spot was removed if it failed any one of the three rules. I kept the filters fairly permissive because low counts can reflect the tissue as well as poor quality. The individual keep/remove decisions are in `outputs/tables/spot_qc.csv`.
 
 ## Clustering sensitivity
 
 The number of clusters ranged from `r min(runs$clusters)` to `r max(runs$clusters)`. The baseline was 25 PCs, resolution 0.6, and seed 925. Adjusted Rand index compares spot partitions without depending on cluster numbering; boundary Jaccard compares the physical edges cut by each run with the baseline.
 
-```{r clustering-table, echo=FALSE}
+```{r clustering-table}
 knitr::kable(runs[, c("pcs", "resolution", "seed", "clusters", "ari_to_baseline", "boundary_jaccard_to_baseline")], digits = 3)
 ```
+
+The table gives the number of clusters in each run and compares each run with the baseline (25 PCs, resolution 0.6, seed 925). The adjusted Rand index (ARI) compares spot assignments; boundary Jaccard compares which neighboring spots were split into different clusters.
 
 ![Discovery-gene clusters on histology](outputs/figures/02_clusters.png)
 
 ![Agreement between clustering runs](outputs/figures/05_clustering_agreement.png)
 
-These numbers show how sensitive my results are to the settings I tried. They are not probabilities that a real anatomical boundary exists.
+In the heatmap, each row and column is one clustering run. The diagonal is 1 because each run is being compared with itself. Pale yellow cells mean lower agreement; greener and bluer cells mean higher agreement. The table shows that, compared with the baseline, the other runs had ARI values from `r fmt(ari_range[1])` to `r fmt(ari_range[2])` and boundary Jaccard values from `r fmt(jaccard_range[1])` to `r fmt(jaccard_range[2])`. The number of clusters also rose from `r min(runs$clusters[runs$resolution == 0.3])`–`r max(runs$clusters[runs$resolution == 0.3])` at resolution 0.3 to `r min(runs$clusters[runs$resolution == 0.9])`–`r max(runs$clusters[runs$resolution == 0.9])` at resolution 0.9. This tells me that the exact cluster map depends on the settings, even though some runs produce similar partitions. The scores measure agreement among these runs; they do not say whether a boundary is anatomically correct.
 
 ## Stable and unstable spatial interfaces
 
@@ -114,7 +126,7 @@ These numbers show how sensitive my results are to the settings I tried. They ar
 
 ![Boundary stability on the tissue graph](outputs/figures/03_boundary_stability.png)
 
-I called an edge stable when its two neighboring spots were separated in most of the runs. This tells me how reproducible the computational boundary is. It does not prove that the edge is a biological boundary.
+Each line in the figure connects two neighboring spots. Black lines have stability 0: the spots stayed in the same cluster in every run. Magenta lines are around 0.5 and changed with the settings. Pale yellow lines have stability 1: the spots were assigned to different clusters in every run. The yellow lines form some long, continuous paths across the tissue, while magenta sections mark places where the boundary is less consistent. These lines show which cluster edges repeat across runs; they do not confirm anatomical borders.
 
 ## Held-out expression changes
 
@@ -122,11 +134,15 @@ Stable boundary edges had `r fmt(effect$ratio)` times the average held-out expre
 
 ![Held-out expression changes on the tissue graph](outputs/figures/04_validation_change.png)
 
+The pale yellow edges mark the largest 2% of expression-change scores; the darker edges mark smaller changes. The strongest changes appear in some of the same areas as cluster interfaces, but this map alone does not show that the changes are caused by a biological boundary.
+
 The highest descriptive gene ratios were:
 
-```{r genes-table, echo=FALSE}
+```{r genes-table}
 knitr::kable(head(gene_contrasts, 12), digits = 3)
 ```
+
+This table ranks genes by their descriptive boundary-to-interior expression ratios. The ranking is a way to choose genes to inspect; it is not a significance test.
 
 ![Spatial expression of the highest-ranked held-out genes](outputs/figures/08_heldout_genes.png)
 
@@ -136,13 +152,17 @@ Snap25 and Ndrg4 stood out as possible follow-up genes because they are connecte
 
 For each cluster pair with enough spots, I measured graph distance moving away from the interface on both sides. I made an expression score from the held-out genes and compared three simple models: no change, a step, and a straight-line trend. I called a profile step-like or gradient-like only when its prediction error was at least 5% lower than the other two models. Otherwise I left it unresolved.
 
-```{r interface-counts, echo=FALSE}
+```{r interface-counts}
 knitr::kable(as.data.frame(profile_counts), col.names = c("profile", "interfaces"))
 ```
 
-```{r interface-table, echo=FALSE}
+This table counts how many interfaces were classified as step-like, gradient-like, or unresolved by the model comparison.
+
+```{r interface-table}
 knitr::kable(profiles[, c("interface", "mean_stability", "jump_fraction", "cv_flat_mse", "cv_step_mse", "cv_linear_mse", "model_preference")], digits = 3)
 ```
+
+This table shows the separation stability and cross-validation errors for each interface. Lower prediction error means a better fit for that profile, subject to the 5% rule described above.
 
 ![Expression profiles across the largest interfaces](outputs/figures/06_interface_profiles.png)
 
@@ -156,7 +176,7 @@ The observed mean neighboring distance in the first 10 held-out PCs was `r fmt(n
 
 ![Global spatial organization null distribution](outputs/figures/07_spatial_null.png)
 
-This checks whether the data are more spatially organized than they would be after shuffling expression profiles across the tissue. It does not test the significance of one particular boundary or show that a boundary matches anatomy.
+The observed distance is far below the position-shuffled values (`r fmt(null$observed)` versus a null mean of `r fmt(null$null_mean)`, `r null$permutations` permutations, p = `r fmt(null$p_lower, 4)`). Neighboring spots therefore have more similar held-out expression profiles than expected after shuffling spots across the tissue. This is evidence of overall spatial organization, not a test of any one boundary or a match to anatomical labels.
 
 ## Quality-matched sensitivity analysis
 
@@ -164,32 +184,19 @@ Held-out expression change was related to absolute log-depth change (`r fmt(tech
 
 The matched ratio was `r fmt(matched$ratio)`, compared with `r fmt(effect$ratio)` before matching. This made the original contrast look weaker. The matching is rough and descriptive, so it does not remove every technical effect or prove causality.
 
-# Conclusion
+# Discussion
 
-Many interfaces stayed in similar places across the clustering settings I tried. Some of those stable interfaces still had gradual expression changes instead of sharp jumps. The boundary-to-interior difference also got smaller after I matched edges on depth and mitochondrial percentage, so spot quality may explain part of the original difference.
+The results suggest that the brain section has spatially organized expression patterns, and that many cluster interfaces recur across the settings I tried. But the cluster map is not completely fixed: the number and placement of clusters shift when I change PCs and resolution. I would treat edges repeated across runs as stronger candidates for follow-up, not as confirmed anatomy.
 
-I still cannot say exactly where named anatomical regions begin or end. I would need atlas registration or independent histology annotations, and ideally more sections or animals.
+The step-versus-gradient results also show why a cluster boundary can be misleading. Cluster pair 5/9 was separated in nearly all runs, but its held-out expression profile fit a gradual change better than a step. So a stable edge in the cluster map does not necessarily mean expression jumps sharply at that spot. These profiles are at Visium spot resolution; they cannot establish that individual cells transition continuously.
 
-# Critique of this first draft
+The raw boundary-to-interior expression contrast was larger than the quality-matched contrast. Since expression changes were also related to depth and mitochondrial-percentage differences, part of the raw contrast may reflect spot quality. The matching was added after those associations appeared, and it is only a descriptive sensitivity check.
 
-This draft has more than one cluster map: I compare different settings, check a separate set of genes, and keep each spot's location in the analysis. The result I want to look at more closely is that a boundary can stay in the same place across runs even when expression changes gradually across it.
+This analysis uses one section from one mouse, and each spot can contain several cells. I also do not have atlas labels or expert histology annotations, so I have not formally tested whether the molecular edges match named brain regions. To answer that part more directly, I would register the section to a mouse-brain atlas or add blinded histology annotations, then repeat the analysis on additional sections and animals.
 
-I only used one section from one mouse, and each spot can contain several cells. That means I can't tell yet whether the same interfaces show up in other mice or how wide a transition is at the cell level. I also added the quality-matched comparison after I saw that expression change was related to depth and mitochondrial percentage, so I need to treat that result as an extra check. Some of the profiles may also combine separate pieces of the same boundary.
+# Conclusions
 
-For the next version, I want to compare the spots with a mouse-brain atlas or histology annotations and run the analysis on more sections. I want to look at separate connected pieces of a boundary and check the top genes against known cell-type markers. I would also like to improve the comparison between the step and gradient models and account for depth and mitochondrial percentage in a spatial model.
-
-I want to ask in class: Is one section enough for this draft, or should I add more now? Should I register the data to an atlas before I compare the results with anatomy? Are the held-out genes and block bootstrap enough for this project, or should I add a spatial regression model? For Option 4, does the research question need a new method, or is it okay to use existing methods to investigate it in a new way?
-
-# Reproducibility
-
-The `.Rmd` source is `term_project.Rmd`. The full workflow is in `scripts/run_analysis.R`, with helper functions in `R/boundaries.R` and `R/plotting.R`. Run the following from the project root:
-
-```{r final-reproduce, eval=FALSE}
-Rscript scripts/setup.R
-Rscript scripts/download_data.R
-Rscript scripts/check.R
-Rscript scripts/run_analysis.R
-Rscript scripts/render_report.R
-```
-
-The generated tables, figures, package versions, and session information are stored under `outputs/`.
+- Across 18 clustering runs, the analysis produced `r min(runs$clusters)`–`r max(runs$clusters)` clusters. Agreement with the baseline varied (`r fmt(ari_range[1])`–`r fmt(ari_range[2])` ARI), so the exact partition depends on the settings.
+- Of the interfaces with enough spots for profile comparison, `r profile_counts[["step-like"]]` were step-like, `r profile_counts[["gradient-like"]]` were gradient-like, and `r profile_counts[["unresolved"]]` were unresolved. Cluster pair 5/9 was highly stable (`r fmt(profiles$mean_stability[profiles$interface == "5|9"])`) but had a gradient-like profile.
+- The boundary/interior expression ratio fell from `r fmt(effect$ratio)` before matching to `r fmt(matched$ratio)` in the quality-matched comparison.
+- This one-section analysis identifies candidate molecular interfaces. It does not establish where named anatomical regions begin or end.
